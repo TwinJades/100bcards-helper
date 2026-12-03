@@ -2,7 +2,7 @@
 // @name         100bcards 拆包助手 v1.3
 // @namespace    local.100bcards.helper
 // @version      1.3.0
-// @description  基础包原生连抽加速；自动领基础包、货架、等级黄金包、升级宝箱与拆包；手机面板、存档和可选 WebDAV 备份。
+// @description  基础包原生连抽加速；自动领基础包、货架、等级黄金包、升级宝箱与拆包；手机面板、存档、压缩存档码和可选 WebDAV 备份。
 // @match        *://100bcards.com/*
 // @match        *://www.100bcards.com/*
 // @run-at       document-end
@@ -176,8 +176,8 @@
     <style>
     :host{all:initial;font-family:system-ui,-apple-system,"Microsoft YaHei",sans-serif;color:#ecebf3;font-size:14px;color-scheme:dark}
     *{box-sizing:border-box} [hidden]{display:none!important}
-    button,input,select{font:inherit} button{touch-action:manipulation;cursor:pointer;color:inherit}
-    button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid #f8d77b;outline-offset:3px}
+    button,input,select,textarea{font:inherit} button{touch-action:manipulation;cursor:pointer;color:inherit}
+    button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible{outline:2px solid #f8d77b;outline-offset:3px}
     .panel{width:332px;max-width:calc(100vw - 24px);max-height:calc(100vh - 88px);max-height:calc(100dvh - 88px);overflow:auto;overscroll-behavior:contain;border:1px solid #55505f;border-radius:20px;background:rgba(29,27,40,.97);box-shadow:0 18px 50px #0005;padding:15px}
     header{display:flex;align-items:center;gap:10px;margin-bottom:8px;touch-action:none;cursor:move}
     h1{font-size:17px;line-height:1.4;letter-spacing:.5px;color:#f4d477;margin:0;flex:1}
@@ -199,6 +199,9 @@
     label{display:block;font-size:12px;line-height:1.7;margin:8px 0}input,select{display:block;width:100%;border:1px solid #696074;border-radius:7px;padding:9px;background:#14121d;color:#f4f0f8;min-width:0}
     details{font-size:12px;margin-top:10px}summary{cursor:pointer;min-height:30px}pre{white-space:pre-wrap;overflow-wrap:anywhere;font:11px/1.65 system-ui;color:#bbb3c7}
     .wide{width:100%;margin-top:7px}.bad{color:#ffb0a7}
+    #codeBox{margin-top:10px;padding-top:10px;border-top:1px solid #484252}
+    #codeInput{display:block;width:100%;min-height:84px;resize:vertical;border:1px solid #696074;border-radius:7px;padding:8px;background:#14121d;color:#f4f0f8;font:12px/1.45 ui-monospace,monospace;word-break:break-all}
+    #codeBox .buttons{margin-top:8px}
     @media(max-width:350px){.panel{padding:12px}.name{font-size:14px}.sub{font-size:10px}.row{gap:5px}h1{font-size:15px}}
     </style>
     <section class="panel" aria-label="自动领包与拆包控制面板">
@@ -209,9 +212,18 @@
       <div class="buttons">
         <button id="toggle">开始</button><button id="hide">隐藏</button>
         <button id="export">导出存档</button><button id="import">导入存档</button>
+        <button id="codeOut">复制存档码</button><button id="codeIn">导入存档码</button>
         <button id="cloudUp">云备份</button><button id="cloudDown">云恢复</button>
       </div>
       <div class="log" id="status" role="status" aria-live="polite">已暂停 · 点击开始</div>
+      <div id="codeBox" hidden>
+        <label>存档码（自动忽略空格与换行）<textarea id="codeInput" rows="4" spellcheck="false" placeholder="粘贴 100BC1:... 存档码"></textarea></label>
+        <div class="buttons">
+          <button id="codePaste">粘贴剪贴板</button><button id="codeApply">确认导入</button>
+          <button id="codeCopy">复制内容</button><button id="codeClose">关闭</button>
+        </div>
+        <p class="notice" id="codeHint">离线压缩编码，不经过服务器；粘贴后自动校验完整性并保留导入前备份。</p>
+      </div>
       <div id="settings" hidden>
         <label>操作间隔<select id="interval"><option value="800">0.8 秒</option><option value="1200">1.2 秒（默认）</option><option value="2000">2 秒</option><option value="5000">5 秒</option></select></label>
         <div id="wakeRow"></div>
@@ -448,12 +460,76 @@
     const a=document.createElement('a');a.href=url;a.download=name;a.style.display='none';
     document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),60000);
   }
-  function backupText() {
+  function backupText(pretty=true) {
     if (stale) throw new Error('其他标签页改过存档，请先刷新再导出');
     if (!game.ready()) throw new Error('游戏尚未就绪');
     return JSON.stringify({format:'100bcards-helper',version:1,script:VERSION,
       createdAt:new Date().toISOString(),origin:location.origin,storageKey:STORE_KEY,
-      save:JSON.parse(game.exportRaw())},null,2);
+      save:JSON.parse(game.exportRaw())},null,pretty?2:0);
+  }
+  const CODE_PREFIX='100BC1:', CODE_SALT='100bcards-helper-save-code-v1', CODE_WARN=4000;
+  function bytesToBase64Url(bytes) {
+    let bin='';
+    for(let i=0;i<bytes.length;i+=8192)bin+=String.fromCharCode(...bytes.subarray(i,i+8192));
+    return btoa(bin).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');
+  }
+  function base64UrlToBytes(text) {
+    if(!text || !/^[A-Za-z0-9\-_]+$/.test(text))throw new Error('存档码格式无效');
+    const pad=(4-text.length%4)%4;
+    const bin=atob(text.replace(/-/g,'+').replace(/_/g,'/')+'='.repeat(pad));
+    const out=new Uint8Array(bin.length);
+    for(let i=0;i<bin.length;i++)out[i]=bin.charCodeAt(i);
+    return out;
+  }
+  async function readStreamBytes(stream,limit,limitErr) {
+    const reader=stream.getReader(),chunks=[];let size=0;
+    for(;;){
+      const {done,value}=await reader.read();
+      if(done)break;
+      size+=value.length;
+      if(limit && size>limit){await reader.cancel();throw new Error(limitErr);}
+      chunks.push(value);
+    }
+    const out=new Uint8Array(size);let offset=0;
+    for(const c of chunks){out.set(c,offset);offset+=c.length;}
+    return out;
+  }
+  async function runGzip(bytes,mode,limit,limitErr) {
+    const Ctor=mode==='compress'?globalThis.CompressionStream:globalThis.DecompressionStream;
+    if(typeof Ctor!=='function')throw new Error('当前浏览器不支持压缩存档码，请改用导出/导入文件');
+    const ts=new Ctor('gzip'),writer=ts.writable.getWriter();
+    const reading=readStreamBytes(ts.readable,limit,limitErr);
+    try{await writer.write(bytes);await writer.close();}
+    catch(e){await writer.abort(e).catch(()=>{});throw e;}
+    return await reading;
+  }
+  async function saveCodeSig(b64) {
+    if(!globalThis.crypto?.subtle)throw new Error('当前环境不支持完整性校验，请使用 HTTPS 页面');
+    const buf=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(CODE_SALT+':'+b64));
+    return Array.from(new Uint8Array(buf).subarray(0,8),b=>b.toString(16).padStart(2,'0')).join('');
+  }
+  async function encodeSaveCode() {
+    const json=backupText(false);
+    const b64=bytesToBase64Url(await runGzip(new TextEncoder().encode(json),'compress',LIMIT,'压缩后存档超过 20 MB'));
+    return CODE_PREFIX+b64+'.'+(await saveCodeSig(b64));
+  }
+  async function decodeSaveCode(input) {
+    const clean=String(input||'').replace(/\s+/g,'');
+    if(!clean)throw new Error('请先粘贴存档码');
+    if(clean.length>LIMIT)throw new Error('存档码超过 20 MB');
+    if(!clean.startsWith(CODE_PREFIX))throw new Error('存档码格式无效：需以 100BC1: 开头');
+    const body=clean.slice(CODE_PREFIX.length),dot=body.lastIndexOf('.');
+    if(dot<=0)throw new Error('存档码格式无效或被截断');
+    const b64=body.slice(0,dot),sig=body.slice(dot+1);
+    if(!/^[0-9a-f]{16}$/i.test(sig))throw new Error('存档码校验段无效');
+    if((await saveCodeSig(b64))!==sig.toLowerCase())throw new Error('存档码校验失败：内容不完整或已被修改（可能被复制截断），未写入');
+    try {
+      const bytes=await runGzip(base64UrlToBytes(b64),'decompress',LIMIT,'存档码解压后超过 20 MB');
+      return new TextDecoder('utf-8',{fatal:true}).decode(bytes);
+    } catch(e) {
+      if(String(e?.message||e).includes('超过 20 MB'))throw e;
+      throw new Error('存档码解压失败，内容可能已损坏');
+    }
   }
   const isObject=v=>v!==null && typeof v==='object' && !Array.isArray(v);
   const nonnegative=v=>Number.isSafeInteger(v)&&v>=0;
@@ -563,9 +639,50 @@
   $('gear').onclick=()=>{settingsOpen=!settingsOpen;$('settings').hidden=!settingsOpen;$('gear').setAttribute('aria-expanded',String(settingsOpen));clampPosition();};
   $('interval').value=String(config.interval);
   $('interval').onchange=()=>{config.interval=Number($('interval').value);persist();};
+  function openCodeBox(text='',hint='') {
+    $('codeBox').hidden=false;$('codeInput').value=text;
+    $('codeHint').textContent=hint||'离线压缩编码，不经过服务器；粘贴后自动校验完整性并保留导入前备份。';
+    clampPosition();
+  }
+  function closeCodeBox() {$('codeBox').hidden=true;$('codeInput').value='';clampPosition();}
   $('export').onclick=handle(()=>{download(backupText(),'100bcards-'+new Date().toISOString().replace(/[:.]/g,'-')+'.json');stateText='已请求下载存档，请检查 Edge 下载列表';log(stateText);paint();});
   $('import').onclick=()=>{pause('请选择存档文件');$('file').value='';$('file').click();};
   $('file').onchange=handle(async()=>{const file=$('file').files[0];if(!file)return;if(file.size>LIMIT)throw new Error('文件超过 20 MB');await restore(await file.text());});
+  $('codeOut').onclick=handle(async()=>{
+    const code=await encodeSaveCode();
+    const note=code.length>CODE_WARN?'；字数较多，微信单条可能截断，建议发备忘录/云剪贴板或改用导出文件':'，可直接粘贴迁移';
+    try {
+      if(!navigator.clipboard?.writeText)throw new Error('clipboard unavailable');
+      await navigator.clipboard.writeText(code);
+      stateText='已复制存档码（'+code.length+' 字符）'+note;
+      log(stateText);paint();
+    } catch {
+      openCodeBox(code,'浏览器限制自动写入剪贴板，请全选下方内容手动复制（'+code.length+' 字符'+note+'）。');
+      $('codeInput').focus();$('codeInput').select();
+      stateText='已生成存档码（'+code.length+' 字符），请手动复制';
+      log(stateText);paint();
+    }
+  });
+  $('codeIn').onclick=()=>{pause('请粘贴存档码');openCodeBox('','粘贴 100BC1:... 存档码后点击“确认导入”（自动忽略空格与换行）。');$('codeInput').focus();};
+  $('codePaste').onclick=handle(async()=>{
+    if(!navigator.clipboard?.readText)throw new Error('无法直接读取剪贴板，请长按输入框手动粘贴');
+    let text;try{text=await navigator.clipboard.readText();}catch{throw new Error('无法直接读取剪贴板，请长按输入框手动粘贴');}
+    $('codeInput').value=text;stateText='已粘贴剪贴板内容，请点击“确认导入”';paint();
+  });
+  $('codeCopy').onclick=handle(async()=>{
+    const text=$('codeInput').value;
+    if(!text)throw new Error('输入框内没有可复制的内容');
+    try {
+      if(!navigator.clipboard?.writeText)throw new Error('no clipboard');
+      await navigator.clipboard.writeText(text);
+      stateText='已复制当前存档码（'+text.length+' 字符）';log(stateText);paint();
+    } catch {
+      $('codeInput').focus();$('codeInput').select();
+      throw new Error('无法自动写入剪贴板，已为你选中内容，请手动复制');
+    }
+  });
+  $('codeApply').onclick=handle(async()=>{const text=await decodeSaveCode($('codeInput').value);await restore(text);});
+  $('codeClose').onclick=closeCodeBox;
   $('rollback').onclick=handle(async()=>{const raw=localStorage.getItem(ROLLBACK);if(!raw)throw new Error('没有导入前备份');await restore(raw);});
   $('cloudUp').onclick=handle(async()=>{
     openSettings();$('cloudSettings').open=true;
